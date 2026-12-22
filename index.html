@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kasir Kamera</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
+<style>
+:root{color-scheme:light dark;--bg:#eef3f1;--card:#fff;--ink:#14302b;--acc:#0b7a63;--line:#c9d8d3}
+@media(prefers-color-scheme:dark){:root{--bg:#10201d;--card:#1a2f2b;--ink:#e4f1ed;--acc:#35b899;--line:#345049}}
+body{margin:0 auto;max-width:480px;padding:16px;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 10px}
+input,button,.btn{font:inherit;box-sizing:border-box;width:100%;padding:12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);margin-top:8px}
+.btn,.main{display:block;text-align:center;background:var(--acc);color:var(--bg);border:0;font-weight:700}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:6px 0}
+.row button{width:auto;margin:0;padding:6px 10px}
+#total{font-size:32px;font-weight:800;text-align:right;margin-top:10px}
+</style></head><body>
+<h1>Kasir Kamera</h1><p id="status" role="status">Memuat pengenal gambar…</p>
+<section><h2>Transaksi</h2>
+<label class="btn">Foto barang<input id="scan" type="file" accept="image/*" capture="environment"></label>
+<div id="guess"></div>
+<select id="manual" style="width:100%;padding:12px;margin-top:8px"></select>
+<div id="cart"></div><div id="total">Rp0</div>
+<button id="reset">Transaksi baru</button></section>
+<section><h2>Tambah produk</h2>
+<input id="name" placeholder="Nama produk"><input id="price" type="number" inputmode="numeric" min="0" placeholder="Harga (Rp)">
+<label class="btn">Ambil foto produk<input id="train" type="file" accept="image/*" capture="environment"></label>
+<p>Foto 3–5 kali dari sisi berbeda dengan nama yang sama.</p><div id="list"></div></section>
+<script>
+const $=id=>document.getElementById(id), rp=n=>'Rp'+n.toLocaleString('id-ID');
+let model, products=[], cart=[];
+try{products=JSON.parse(localStorage.getItem('kasir')||'[]')}catch(e){}
+const say=t=>$('status').textContent=t;
+function save(){try{localStorage.setItem('kasir',JSON.stringify(products))}catch(e){say('Gagal menyimpan: penyimpanan HP penuh atau diblokir.')}}
+function el(tag,text,fn){const e=document.createElement(tag);e.textContent=text;if(fn)e.onclick=fn;return e}
+function row(text,label,fn){const d=el('div','');d.className='row';d.append(el('span',text),el('button',label,fn));return d}
+async function embed(file){
+  const img=new Image(), url=URL.createObjectURL(file); img.src=url; await img.decode();
+  const t=tf.tidy(()=>{const v=model.infer(img,true);return v.div(v.norm())});
+  const a=Array.from(await t.data(),x=>Math.round(x*1e4)/1e4); t.dispose(); URL.revokeObjectURL(url); return a;
+}
+function add(p){cart.push(p);$('guess').replaceChildren();draw()}
+function draw(){
+  $('list').replaceChildren(...products.map((p,i)=>row(`${p.name}, ${rp(p.price)} (${p.shots.length} foto)`,'Hapus',()=>{products.splice(i,1);save();draw()})));
+  $('cart').replaceChildren(...cart.map((p,i)=>row(`${p.name}, ${rp(p.price)}`,'Batal',()=>{cart.splice(i,1);draw()})));
+  $('total').textContent=rp(cart.reduce((s,p)=>s+p.price,0));
+  $('manual').replaceChildren(new Option('Pilih manual…',''),...products.map((p,i)=>new Option(p.name,i)));
+}
+$('manual').onchange=e=>{if(e.target.value!=='')add({...products[e.target.value]})};
+$('reset').onclick=()=>{cart=[];$('guess').replaceChildren();draw()};
+function handle(id,fn){$(id).onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
+  if(!model)return say('Pengenal gambar belum siap.');
+  try{say('Memproses foto…');await fn(await embed(f))}catch(err){say('Foto gagal diproses. Coba lagi.')}}}
+handle('train',v=>{
+  const name=$('name').value.trim(), price=Number($('price').value);
+  if(!name||!(price>0))return say('Isi nama dan harga dulu.');
+  let p=products.find(x=>x.name.toLowerCase()===name.toLowerCase());
+  if(!p)products.push(p={name,price,shots:[]});
+  p.price=price;p.shots.push(v);save();draw();say(`Foto ke-${p.shots.length} untuk ${p.name} tersimpan.`);
+});
+handle('scan',v=>{
+  if(!products.length)return say('Tambahkan produk dulu.');
+  const best=products.map(p=>({p,s:Math.max(...p.shots.map(a=>a.reduce((t,x,i)=>t+x*v[i],0)))})).sort((a,b)=>b.s-a.s).slice(0,3);
+  $('guess').replaceChildren(el('p','Ketuk produk yang benar:'),...best.map(b=>el('button',`${b.p.name}, ${rp(b.p.price)} (mirip ${Math.round(Math.max(0,b.s)*100)}%)`,()=>add({name:b.p.name,price:b.p.price}))));
+  say('Selesai. Kalau tidak ada yang cocok, pilih manual.');
+});
+draw();
+mobilenet.load({version:2,alpha:1}).then(m=>{model=m;say('Siap dipakai.')}).catch(()=>say('Pengenal gambar gagal dimuat. Cek internet lalu muat ulang halaman.'));
+</script></body></html>
